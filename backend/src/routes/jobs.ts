@@ -90,9 +90,9 @@ router.get(
       },
     });
     if (!job) throw notFound('Job not found.');
-    // Engineers may only view jobs assigned to them (RBAC)
-    if (req.user!.role === Role.SERVICE_ENGINEER && job.engineerId !== req.user!.engineerId) {
-      throw forbidden('You can only view jobs assigned to you.');
+    // Engineers may view jobs assigned to them OR jobs they raised (RBAC)
+    if (req.user!.role === Role.SERVICE_ENGINEER && job.engineerId !== req.user!.engineerId && job.raisedById !== req.user!.id) {
+      throw forbidden('You can only view jobs assigned to you or jobs you raised.');
     }
     res.json({ data: job });
   }),
@@ -127,16 +127,30 @@ router.post(
       raisedById: isEngineer ? req.user!.id : undefined,
     };
 
-    const count = await prisma.serviceJob.count();
+    // Race-safe unique job number: derive from the max existing number, retry on collision
     const year = new Date().getFullYear();
-    createData.jobNumber = `JOB-${year}-${String(count + 1).padStart(4, '0')}`;
-    const job = await prisma.serviceJob.create({
-      data: {
-        ...(createData as any),
-        items: instrumentIds.length ? { create: instrumentIds.map((instrumentId) => ({ instrumentId })) } : undefined,
-      },
-      include: jobInclude,
-    });
+    let job: any = null;
+    for (let attempt = 0; attempt < 5 && !job; attempt++) {
+      const latest = await prisma.serviceJob.findFirst({
+        where: { jobNumber: { startsWith: `JOB-${year}-` } },
+        orderBy: { jobNumber: 'desc' },
+        select: { jobNumber: true },
+      });
+      const seq = latest ? Number(latest.jobNumber.split('-').pop()) + 1 : 1;
+      createData.jobNumber = `JOB-${year}-${String(seq).padStart(4, '0')}`;
+      try {
+        job = await prisma.serviceJob.create({
+          data: {
+            ...(createData as any),
+            items: instrumentIds.length ? { create: instrumentIds.map((instrumentId) => ({ instrumentId })) } : undefined,
+          },
+          include: jobInclude,
+        });
+      } catch (e: any) {
+        if (e?.code !== 'P2002') throw e; // only retry on number collision
+      }
+    }
+    if (!job) throw new Error('Unable to allocate a unique job number. Please retry.');
     await prisma.jobStatusHistory.create({
       data: { jobId: job.id, to: JobStatus.NEW, changedBy: req.user!.id, note: isEngineer ? 'Job raised by field engineer' : 'Job created' },
     });
@@ -174,8 +188,12 @@ router.post(
       data: { jobId: job.id, from: before, to: body.data.to, changedBy: req.user!.id, note: body.data.note },
     });
     await logAudit({ user: req.user, entity: 'ServiceJob', entityId: job.jobNumber, action: 'STATUS_CHANGE', before, after: body.data.to });
+    // Notify the engineer who owns the job (not the actor who changed it)
     if (updated.engineerId) {
-      notify({ userId: req.user!.id, type: 'JOB_STATUS', title: `Job ${job.jobNumber} moved to ${body.data.to}`, message: `Status changed from ${before} to ${body.data.to}.` }).catch(() => {});
+      const eng = await prisma.engineer.findUnique({ where: { id: updated.engineerId }, select: { userId: true } });
+      if (eng?.userId) {
+        notify({ userId: eng.userId, type: 'JOB_STATUS', title: `Job ${job.jobNumber} moved to ${body.data.to}`, message: `Status changed from ${before} to ${body.data.to}.` }).catch(() => {});
+      }
     }
     res.json({ data: updated });
   }),
@@ -205,28 +223,34 @@ router.post(
       }
     }
 
-    // overlap check (Rule 5)
+    // overlap check (Rule 5) — inspect ALL non-terminal jobs (any status that occupies
+    // the engineer's time, including NEW/PENDING_REVIEW jobs that were already assigned)
     const start = job.startTime ?? job.scheduledDate ?? new Date();
     const end = job.endTime ?? new Date(start.getTime() + 2 * 3600000);
-    const overlaps = await prisma.serviceJob.findFirst({
+    const otherJobs = await prisma.serviceJob.findMany({
       where: {
         engineerId: engineer.id,
-        status: { in: ['SCHEDULED','ENGINEER_ASSIGNED','TOOLS_ASSIGNED','DISPATCHED','TRAVELING','ARRIVED','IN_PROGRESS','CALIBRATION_COMPLETED'] },
+        status: { notIn: ['CANCELLED', 'COMPLETED', 'INVOICED', 'FAILED'] },
         id: { not: job.id },
       },
+      select: { jobNumber: true, startTime: true, scheduledDate: true, endTime: true },
     });
-    if (overlaps) {
-      const oStart = overlaps.startTime ?? overlaps.scheduledDate ?? new Date();
-      const oEnd = overlaps.endTime ?? new Date(oStart.getTime() + 2 * 3600000);
+    for (const other of otherJobs) {
+      const oStart = other.startTime ?? other.scheduledDate ?? new Date();
+      const oEnd = other.endTime ?? new Date(oStart.getTime() + 2 * 3600000);
       if (start < oEnd && oStart < end) {
-        throw conflict(`Engineer ${engineer.name} already has ${overlaps.jobNumber} in an overlapping time window. (Rule 5)`);
+        throw conflict(`Engineer ${engineer.name} already has ${other.jobNumber} in an overlapping time window. (Rule 5)`);
       }
     }
 
+    // Advance the workflow whenever the job has an engineer, regardless of where it entered
+    // the pipeline (NEW / PENDING_REVIEW / READY_FOR_SCHEDULING / SCHEDULED all → ENGINEER_ASSIGNED)
+    const advanceFrom: JobStatus[] = [JobStatus.NEW, JobStatus.PENDING_REVIEW, JobStatus.READY_FOR_SCHEDULING, JobStatus.SCHEDULED];
+    const newStatus = advanceFrom.includes(job.status) ? JobStatus.ENGINEER_ASSIGNED : job.status;
     const wasManual = req.body.note !== 'auto';
     const updated = await prisma.serviceJob.update({
       where: { id: job.id },
-      data: { engineerId: engineer.id, status: job.status === JobStatus.SCHEDULED || job.status === JobStatus.READY_FOR_SCHEDULING ? JobStatus.ENGINEER_ASSIGNED : job.status },
+      data: { engineerId: engineer.id, status: newStatus },
       include: jobInclude,
     });
     await prisma.jobStatusHistory.create({
@@ -277,9 +301,13 @@ router.post(
       await prisma.toolAssignment.create({ data: { toolId, jobId: job.id } });
       await prisma.tool.update({ where: { id: toolId }, data: { status: 'ASSIGNED' } });
     }
+    const hasEngineer = job.engineerId != null;
+    const advanceFromTools: JobStatus[] = [JobStatus.NEW, JobStatus.PENDING_REVIEW, JobStatus.READY_FOR_SCHEDULING, JobStatus.SCHEDULED, JobStatus.ENGINEER_ASSIGNED];
+    let newStatus = job.status;
+    if (advanceFromTools.includes(job.status)) newStatus = hasEngineer ? JobStatus.TOOLS_ASSIGNED : JobStatus.ENGINEER_ASSIGNED;
     const updated = await prisma.serviceJob.update({
       where: { id: job.id },
-      data: { status: job.status === JobStatus.ENGINEER_ASSIGNED ? JobStatus.TOOLS_ASSIGNED : job.status },
+      data: { status: newStatus },
       include: jobInclude,
     });
     await logAudit({ user: req.user, entity: 'ServiceJob', entityId: job.jobNumber, action: 'ASSIGN_TOOLS', after: { toolIds: body.data.toolIds } });

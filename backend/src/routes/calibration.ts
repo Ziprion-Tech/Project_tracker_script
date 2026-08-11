@@ -136,7 +136,9 @@ router.post(
 
     const items = await prisma.jobItem.findMany({ where: { jobId: job.id } });
     const results = await prisma.calibrationResult.findMany({ where: { jobId: job.id } });
-    if (!results.length) throw badRequest('No calibration results recorded. Complete at least one instrument first.');
+    // Jobs WITH instruments must have at least one result; zero-instrument jobs (e.g. ad-hoc
+    // visits raised by field engineers) can be completed without certificates.
+    if (items.length > 0 && !results.length) throw badRequest('No calibration results recorded. Complete at least one instrument first.');
 
     // 1. Update instrument calibration history + roll next due date (Rule 10: append-only)
     const { generateCertificateNumber } = await import('../services/certificates.js');

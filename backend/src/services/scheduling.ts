@@ -66,7 +66,7 @@ export async function runScheduling(jobId: number): Promise<ScheduleResult> {
   const { start, end } = jobWindow(job);
 
   // 1. Tool check (Rules 3 & 4) — do this first; no point matching engineers without tools
-  const toolCheck = await checkTools(requiredToolTypes);
+  const toolCheck = await checkTools(requiredToolTypes, job.id);
   const availableToolIds = toolCheck.available;
   failures.push(...toolCheck.failures);
   // Hard rule: if a required tool type is completely unavailable, block auto-assignment
@@ -77,7 +77,8 @@ export async function runScheduling(jobId: number): Promise<ScheduleResult> {
     where: { status: { not: 'ON_LEAVE' } },
     include: {
       skills: { include: { skill: true } },
-      jobs: { where: { status: { in: ['SCHEDULED','ENGINEER_ASSIGNED','TOOLS_ASSIGNED','DISPATCHED','TRAVELING','ARRIVED','IN_PROGRESS','CALIBRATION_COMPLETED'] } } },
+      // Any non-terminal job occupies the engineer's time (incl. NEW jobs already assigned)
+      jobs: { where: { status: { notIn: ['CANCELLED', 'COMPLETED', 'INVOICED', 'FAILED'] } } },
       availabilities: { where: { date: startOfDay(start) } },
     },
   });
@@ -210,7 +211,7 @@ export async function runScheduling(jobId: number): Promise<ScheduleResult> {
 
 // ── tool checks ──────────────────────────────────────────────────
 
-async function checkTools(requiredToolTypes: string[]): Promise<{ available: number[]; failures: ScheduleResult['failures'] }> {
+async function checkTools(requiredToolTypes: string[], currentJobId: number): Promise<{ available: number[]; failures: ScheduleResult['failures'] }> {
   const failures: ScheduleResult['failures'] = [];
   const available: number[] = [];
   if (requiredToolTypes.length === 0) return { available, failures };
@@ -223,17 +224,21 @@ async function checkTools(requiredToolTypes: string[]): Promise<{ available: num
     },
   });
 
+  // A tool reserved by THIS job is not "busy" for this job — only other jobs count.
+  const busyElsewhere = (t: { assignments: { jobId: number }[] }) =>
+    t.assignments.some((a) => a.jobId !== currentJobId);
+
   for (const type of requiredToolTypes) {
     const candidatesOfType = tools.filter((t) => t.toolType.name === type);
     const free = candidatesOfType.filter(
       (t) =>
-        t.status === 'AVAILABLE' &&
-        t.assignments.length === 0 &&
+        (t.status === 'AVAILABLE' || t.assignments.every((a) => a.jobId === currentJobId)) &&
+        !busyElsewhere(t) &&
         (!t.calibrationDueDate || t.calibrationDueDate > new Date()),
     );
-    const expired = candidatesOfType.filter((t) => t.calibrationDueDate && t.calibrationDueDate <= new Date());
-    const busy = candidatesOfType.filter((t) => t.assignments.length > 0);
-    const unavailable = candidatesOfType.filter((t) => t.status !== 'AVAILABLE' && t.status !== 'EXPIRED');
+    const expired = candidatesOfType.filter((t) => t.calibrationDueDate && t.calibrationDueDate <= new Date() && !free.includes(t));
+    const busy = candidatesOfType.filter((t) => busyElsewhere(t));
+    const unavailable = candidatesOfType.filter((t) => t.status !== 'AVAILABLE' && t.status !== 'EXPIRED' && !free.includes(t));
 
     if (free.length > 0) {
       available.push(...free.map((t) => t.id));

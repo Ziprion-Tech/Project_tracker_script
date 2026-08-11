@@ -47,6 +47,14 @@ async function main() {
   await prisma.calibrationProcedure.deleteMany();
   await prisma.user.deleteMany();
 
+  // Reset autoincrement counters (SQLite) so demo IDs stay stable across reseeds
+  const tables = ['User','Customer','CustomerContact','Site','Instrument','ServiceJob','JobItem','Engineer','EngineerSkill','Tool','ToolType','Skill','SkillCategory','Certificate','CalibrationReading','CalibrationResult','Notification','AuditLog','JobStatusHistory','ToolAssignment'];
+  for (const t of tables) {
+    try {
+      await prisma.$executeRawUnsafe(`DELETE FROM sqlite_sequence WHERE name = '${t}'`);
+    } catch { /* non-SQLite databases ignore this */ }
+  }
+
   // ── users ────────────────────────────────────────────────────
   const hash = (p: string) => bcrypt.hashSync(p, 10);
   const admin = await prisma.user.create({ data: { name: 'Admin', email: 'admin@calibpro.com', passwordHash: hash('admin123'), role: Role.ADMIN } });

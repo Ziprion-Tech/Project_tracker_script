@@ -79,7 +79,11 @@ router.get(
     let myJobs: unknown[] = [];
     if (req.user!.role === Role.SERVICE_ENGINEER && req.user!.engineerId) {
       myJobs = await prisma.serviceJob.findMany({
-        where: { engineerId: req.user!.engineerId, scheduledDate: { gte: todayStart }, status: { notIn: ['CANCELLED','COMPLETED','INVOICED'] } },
+        where: {
+          OR: [{ engineerId: req.user!.engineerId }, { raisedById: req.user!.id }],
+          scheduledDate: { gte: todayStart },
+          status: { notIn: ['CANCELLED','COMPLETED','INVOICED'] },
+        },
         include: { customer: true, site: true, items: { include: { instrument: true } } },
         orderBy: { scheduledDate: 'asc' },
       });

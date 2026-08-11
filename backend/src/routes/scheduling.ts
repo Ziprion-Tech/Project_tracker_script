@@ -52,15 +52,31 @@ router.post(
     });
 
     // Assign tools (auto path) — only if tools were found
+    // Guards: skip tools already on this job (idempotent re-runs), skip tools already
+    // assigned elsewhere, and reserve at most ONE tool per required type (no over-booking).
     let toolsAssigned = false;
     const toolIds: number[] = [];
+    const alreadyAssigned = await prisma.toolAssignment.findMany({
+      where: { jobId: job.id, returnedAt: null },
+      select: { toolId: true },
+    });
+    const onJob = new Set(alreadyAssigned.map((a) => a.toolId));
+    const seenTypes = new Set<string>();
     for (const t of result.recommended.tools) {
-      if (t.toolId) {
-        await prisma.toolAssignment.create({ data: { toolId: t.toolId, jobId: job.id } });
-        await prisma.tool.update({ where: { id: t.toolId }, data: { status: 'ASSIGNED' } });
-        toolIds.push(t.toolId);
-        toolsAssigned = true;
-      }
+      if (!t.toolId || onJob.has(t.toolId)) continue;
+      const tool = await prisma.tool.findUnique({ where: { id: t.toolId }, include: { toolType: true } });
+      if (!tool) continue;
+      if (seenTypes.has(tool.toolType.name)) continue; // one tool per required type
+      seenTypes.add(tool.toolType.name);
+      const openElsewhere = await prisma.toolAssignment.findFirst({
+        where: { toolId: t.toolId, returnedAt: null, jobId: { not: job.id } },
+      });
+      if (openElsewhere) continue; // already reserved by another job
+      await prisma.toolAssignment.create({ data: { toolId: t.toolId, jobId: job.id } });
+      await prisma.tool.update({ where: { id: t.toolId }, data: { status: 'ASSIGNED' } });
+      onJob.add(t.toolId);
+      toolIds.push(t.toolId);
+      toolsAssigned = true;
     }
     if (toolsAssigned && newStatus === 'ENGINEER_ASSIGNED') {
       await prisma.serviceJob.update({ where: { id: job.id }, data: { status: 'TOOLS_ASSIGNED' } });

@@ -28,8 +28,9 @@ INST=$(curl -s -X POST $API/instruments -H "Authorization: Bearer $MTOKEN" -H "$
 IID=$(echo "$INST" | jq_py 'print(d["data"]["id"])')
 echo "instrument id $IID"
 
-echo '── 4. Create job ────────────────────────────────────'
-JOB=$(curl -s -X POST $API/jobs -H "Authorization: Bearer $MTOKEN" -H "$CT" -d "{\"customerId\":$CID,\"siteId\":$SID,\"jobType\":\"SCHEDULED_CALIBRATION\",\"priority\":\"HIGH\",\"slaHours\":48,\"requiredSkills\":[\"RTD\"],\"requiredToolTypes\":[\"Temperature Calibrator\"],\"instrumentIds\":[$IID]}")
+echo '── 4. Create job (tomorrow 14:00-16:00 so it never collides with seeded jobs) ──'
+TMR=$(date -d '+1 day' +%Y-%m-%d 2>/dev/null || date -v+1d +%Y-%m-%d)
+JOB=$(curl -s -X POST $API/jobs -H "Authorization: Bearer $MTOKEN" -H "$CT" -d "{\"customerId\":$CID,\"siteId\":$SID,\"jobType\":\"SCHEDULED_CALIBRATION\",\"priority\":\"HIGH\",\"slaHours\":48,\"requiredSkills\":[\"RTD\"],\"requiredToolTypes\":[\"Temperature Calibrator\"],\"instrumentIds\":[$IID],\"scheduledDate\":\"$TMR\",\"startTime\":\"${TMR}T08:30:00.000Z\",\"endTime\":\"${TMR}T10:30:00.000Z\"}")
 JID=$(echo "$JOB" | jq_py 'print(d["data"]["id"])')
 echo "job id $JID (status NEW)"
 

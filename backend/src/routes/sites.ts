@@ -67,6 +67,8 @@ router.post(
   asyncHandler(async (req, res) => {
     const parsed = siteSchema.safeParse(req.body);
     if (!parsed.success) throw badRequest('Invalid site data: ' + parsed.error.issues.map((i) => i.message).join('; '));
+    const customer = await prisma.customer.findUnique({ where: { id: parsed.data.customerId }, select: { companyName: true } });
+    if (!customer) throw badRequest('Customer not found — create the customer before adding a site.');
     const count = await prisma.site.count();
     const site = await prisma.site.create({
       data: { ...parsed.data, siteId: `SITE-${String(count + 1).padStart(4, '0')}` },

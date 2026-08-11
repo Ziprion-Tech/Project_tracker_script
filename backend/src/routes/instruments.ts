@@ -88,6 +88,12 @@ router.post(
   asyncHandler(async (req, res) => {
     const parsed = instrumentSchema.safeParse(req.body);
     if (!parsed.success) throw badRequest('Invalid instrument data: ' + parsed.error.issues.map((i) => i.message).join('; '));
+    // Validate the site exists and actually belongs to the given customer
+    const site = await prisma.site.findUnique({ where: { id: parsed.data.siteId }, select: { customerId: true, name: true } });
+    if (!site) throw badRequest('Site not found — create the site before adding instruments.');
+    if (site.customerId !== parsed.data.customerId) {
+      throw badRequest(`Site ${site.name} does not belong to the selected customer.`);
+    }
     const { lastCalibrationDate, calibrationIntervalMonths, ...rest } = parsed.data;
     const count = await prisma.instrument.count();
     const nextDue = lastCalibrationDate ? addMonths(lastCalibrationDate, calibrationIntervalMonths) : null;

@@ -18,7 +18,10 @@ export function errorHandler(err: unknown, _req: Request, res: Response, _next: 
       });
     }
     if (err.code === 'P2003') {
-      return res.status(400).json({ error: 'This record is referenced by other data and cannot be deleted.' });
+      const field = String((err.meta as any)?.field_name || (err.meta as any)?.modelName || 'related record');
+      return res.status(400).json({
+        error: `Invalid operation — ${field} is missing or still referenced by other data.`,
+      });
     }
     if (err.code === 'P2025') {
       return res.status(404).json({ error: 'Resource not found.' });
