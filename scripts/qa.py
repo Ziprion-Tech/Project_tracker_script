@@ -242,6 +242,40 @@ check('raised job priority forced NORMAL', mine and mine[0]['priority'] == 'NORM
 s, d = call('POST', '/jobs', E, {'customerId': 2, 'siteId': SID, 'jobType': 'BREAKDOWN'})
 check('engineer site-customer mismatch rejected', s == 400, f'got {s}')
 
+print('=== FIELD-ADDED INSTRUMENT (extra instrument on site) ===')
+import datetime as _dt2
+tmr = (_dt2.date.today() + _dt2.timedelta(days=2)).isoformat()
+s, d = call('POST', '/jobs', M, {'customerId': CID, 'siteId': SID, 'jobType': 'SCHEDULED_CALIBRATION',
+    'scheduledDate': tmr, 'startTime': tmr + 'T15:00:00.000Z', 'endTime': tmr + 'T17:00:00.000Z',
+    'instrumentIds': [IID]})
+FJ = d.get('data', {}).get('id')
+for st in ['PENDING_REVIEW', 'READY_FOR_SCHEDULING', 'SCHEDULED']:
+    call('POST', f'/jobs/{FJ}/transition', M, {'to': st})
+s, e = call('GET', '/engineers', M)
+rahul = next((x for x in e['data'] if x['name'] == 'Rahul Sharma'), None)
+s, d = call('POST', f'/jobs/{FJ}/assign-engineer', M, {'engineerId': rahul['id'], 'note': 'qa field-added test'})
+check('field-added job gets engineer', s == 200, f'got {s}')
+for st in ['DISPATCHED', 'TRAVELING', 'ARRIVED', 'IN_PROGRESS']:
+    call('POST', f'/jobs/{FJ}/transition', M, {'to': st})
+s, d = call('POST', f'/jobs/{FJ}/instruments', M, {'instrumentType': 'Flow Meter', 'model': 'QA FM', 'serialNumber': 'FM-1', 'rangeMin': 0, 'rangeMax': 100, 'unit': 'm3/h'})
+check('add extra instrument to job', s == 201, f'got {s} {d.get("error","")[:40]}')
+fid = d.get('data', {}).get('instrument', {}).get('id')
+check('extra instrument marked FIELD_ADDED', d.get('data', {}).get('instrument', {}).get('origin') == 'FIELD_ADDED')
+check('extra instrument linked to job site', d.get('data', {}).get('instrument', {}).get('siteId') == SID)
+items = [i['instrument']['id'] for i in d.get('data', {}).get('job', {}).get('items', [])]
+check('extra instrument attached to job', fid in items)
+s, d = call('POST', '/calibration/readings', M, {'jobId': FJ, 'instrumentId': fid, 'testPoint': 0, 'referenceValue': 0.05, 'dutValue': 0.20, 'tolerance': 0.5})
+check('readings for extra instrument (auto error)', s == 201 and abs(d['data']['error'] - 0.15) < 1e-6, str(d.get('data', {}).get('error')))
+call('POST', '/calibration/results', M, {'jobId': FJ, 'instrumentId': fid})
+call('POST', '/calibration/readings', M, {'jobId': FJ, 'instrumentId': IID, 'testPoint': 0, 'referenceValue': 0.02, 'dutValue': 0.05, 'tolerance': 0.5})
+call('POST', '/calibration/results', M, {'jobId': FJ, 'instrumentId': IID})
+s, d = call('POST', '/calibration/complete-job', M, {'jobId': FJ, 'customerSignature': 'QA'})
+check('job completes with extra instrument + certs', s == 200 and d['data']['certificatesGenerated'] >= 1, str(d.get('data', {}).get('certificatesGenerated')))
+s, d = call('GET', f'/instruments/{fid}', M)
+check('extra instrument got history + next due', d.get('data', {}).get('nextCalibrationDueDate') is not None)
+s, d = call('POST', f'/jobs/{FJ}/instruments', M, {'instrumentType': 'RTD'})
+check('cannot add to COMPLETED job (409)', s == 409, f'got {s}')
+
 print('=== CERTIFICATES ===')
 s, d = call('GET', '/certificates', M)
 certs = d.get('data', [])

@@ -315,4 +315,86 @@ router.post(
   }),
 );
 
+// ── add an extra (field-found) instrument to a job ──────────────
+// Engineers on-site often find additional instruments not on the job list that also need
+// calibration. This creates the instrument (linked to the job's site/customer), marks it
+// FIELD_ADDED, and attaches it to the job so readings/results/certificates work as usual.
+const addInstrumentSchema = z.object({
+  instrumentType: z.string().min(2),
+  manufacturer: z.string().optional(),
+  model: z.string().optional(),
+  serialNumber: z.string().optional(),
+  rangeMin: z.number().optional(),
+  rangeMax: z.number().optional(),
+  unit: z.string().optional(),
+  accuracy: z.string().optional(),
+  calibrationIntervalMonths: z.number().int().min(1).max(60).default(12),
+  calibrationProcedure: z.string().optional(),
+});
+
+router.post(
+  '/:id/instruments',
+  requireRole(Role.ADMIN, Role.SERVICE_MANAGER, Role.SERVICE_ENGINEER),
+  asyncHandler(async (req, res) => {
+    const parsed = addInstrumentSchema.safeParse(req.body);
+    if (!parsed.success) throw badRequest('Invalid instrument data: ' + parsed.error.issues.map((i) => i.message).join('; '));
+    const job = await prisma.serviceJob.findUnique({ where: { id: Number(req.params.id) } });
+    if (!job) throw notFound('Job not found.');
+    // Engineers may only add instruments to their own assigned job (RBAC)
+    if (req.user!.role === Role.SERVICE_ENGINEER && job.engineerId !== req.user!.engineerId) {
+      throw forbidden('You can only add instruments to jobs assigned to you.');
+    }
+    if (['CANCELLED', 'COMPLETED', 'INVOICED', 'FAILED'].includes(job.status)) {
+      throw conflict(`Cannot add instruments to a ${job.status} job.`);
+    }
+
+    const d = parsed.data;
+    const prefix = d.instrumentType.slice(0, 4).toUpperCase();
+    // Race-safe unique instrument ID within this type prefix
+    let instrument: any = null;
+    for (let attempt = 0; attempt < 5 && !instrument; attempt++) {
+      const latest = await prisma.instrument.findFirst({
+        where: { instrumentId: { startsWith: prefix + '-' } },
+        orderBy: { instrumentId: 'desc' },
+        select: { instrumentId: true },
+      });
+      const seq = latest ? Number(latest.instrumentId.split('-').pop()) + 1 : 1;
+      try {
+        instrument = await prisma.instrument.create({
+          data: {
+            instrumentId: `${prefix}-${String(seq).padStart(3, '0')}`,
+            customerId: job.customerId,
+            siteId: job.siteId,
+            origin: 'FIELD_ADDED',
+            ...d,
+          },
+        });
+      } catch (e: any) {
+        if (e?.code !== 'P2002') throw e; // only retry on ID collision
+      }
+    }
+    if (!instrument) throw new Error('Unable to allocate a unique instrument ID. Please retry.');
+
+    // Attach to the job (unique [jobId, instrumentId] prevents duplicates)
+    await prisma.jobItem.create({ data: { jobId: job.id, instrumentId: instrument.id } });
+    await prisma.jobStatusHistory.create({
+      data: { jobId: job.id, to: job.status, changedBy: req.user!.id, note: `Field-added instrument ${instrument.instrumentId} (${d.instrumentType})` },
+    });
+    await logAudit({
+      user: req.user, entity: 'Instrument', entityId: instrument.instrumentId, action: 'FIELD_ADD',
+      after: { ...d, jobNumber: job.jobNumber }, note: `Extra instrument added to job ${job.jobNumber}`,
+    });
+
+    const updated = await prisma.serviceJob.findUnique({
+      where: { id: job.id },
+      include: {
+        ...jobInclude,
+        results: true,
+        readings: { orderBy: { testPoint: 'asc' } },
+      },
+    });
+    res.status(201).json({ data: { job: updated, instrument } });
+  }),
+);
+
 export default router;

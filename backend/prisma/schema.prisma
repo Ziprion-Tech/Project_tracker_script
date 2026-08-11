@@ -118,6 +118,7 @@ model Instrument {
   calibrationProcedure   String?  // e.g. "PT100 Comparison"
   status                 String   @default("ACTIVE") // ACTIVE / INACTIVE
   active                 Boolean  @default(true)
+  origin                 String   @default("REGISTERED") // REGISTERED / FIELD_ADDED (extra instrument found on site)
   createdAt              DateTime @default(now())
   updatedAt              DateTime @updatedAt
 
