@@ -1,0 +1,570 @@
+// CalibrationPro — Prisma schema
+// Dev provider: sqlite  |  Production: postgresql (swap provider below)
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite" // change to "postgresql" for production
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────── AUTH & USERS ───────────────────────────
+
+enum Role {
+  ADMIN
+  SERVICE_MANAGER
+  SERVICE_ENGINEER
+  CUSTOMER
+}
+
+model User {
+  id           Int      @id @default(autoincrement())
+  name         String
+  email        String   @unique
+  passwordHash String
+  role         Role     @default(SERVICE_ENGINEER)
+  active       Boolean  @default(true)
+  engineer     Engineer?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  notifications Notification[]
+  auditLogs    AuditLog[]
+  jobHistory   JobStatusHistory[]
+  @@index([role])
+}
+
+// ─────────────────────────── CUSTOMERS ───────────────────────────
+
+model Customer {
+  id           Int      @id @default(autoincrement())
+  customerId   String   @unique // CUST-0001
+  companyName  String
+  industry     String?
+  gstNumber    String?
+  billingAddress String?
+  contractRef  String?
+  slaText      String?
+  status       String   @default("ACTIVE")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  contacts    CustomerContact[]
+  sites       Site[]
+  instruments Instrument[]
+  jobs        ServiceJob[]
+  certificates Certificate[]
+}
+
+model CustomerContact {
+  id         Int     @id @default(autoincrement())
+  customerId Int
+  name       String
+  phone      String?
+  email      String?
+  role       String? // e.g. Plant Manager
+  isPrimary  Boolean @default(false)
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  @@index([customerId])
+}
+
+// ─────────────────────────── SITES ───────────────────────────
+
+model Site {
+  id                 Int     @id @default(autoincrement())
+  siteId             String  @unique // SITE-0001
+  customerId         Int
+  name               String
+  address            String?
+  latitude           Float?
+  longitude          Float?
+  contactPerson      String?
+  contactNumber      String?
+  workingHours       String? // e.g. "09:00-18:00"
+  accessRequirements String?
+  safetyRequirements String?
+  priority           Int     @default(3) // 1 = highest
+  status             String  @default("ACTIVE")
+
+  customer    Customer   @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  instruments Instrument[]
+  jobs        ServiceJob[]
+  certificates Certificate[]
+  @@index([customerId])
+}
+
+// ─────────────────────────── INSTRUMENTS ───────────────────────────
+
+model Instrument {
+  id                     Int      @id @default(autoincrement())
+  instrumentId           String   @unique // TEMP-001
+  assetId                String?
+  customerId             Int
+  siteId                 Int
+  instrumentType         String   // e.g. Temperature Sensor
+  manufacturer           String?
+  model                  String?
+  serialNumber           String?
+  rangeMin               Float?
+  rangeMax               Float?
+  unit                   String?  // °C, bar, V
+  accuracy               String?
+  calibrationIntervalMonths Int  @default(12)
+  lastCalibrationDate    DateTime?
+  nextCalibrationDueDate DateTime?
+  calibrationProcedure   String?  // e.g. "PT100 Comparison"
+  status                 String   @default("ACTIVE") // ACTIVE / INACTIVE
+  active                 Boolean  @default(true)
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  site     Site     @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  calibrationHistory InstrumentCalibrationHistory[]
+  jobItems          JobItem[]
+  readings          CalibrationReading[]
+  results           CalibrationResult[]
+  certificates      Certificate[]
+
+  @@index([siteId])
+  @@index([nextCalibrationDueDate])
+}
+
+model InstrumentCalibrationHistory {
+  id            Int      @id @default(autoincrement())
+  instrumentId  Int
+  jobId         Int?
+  calibratedAt  DateTime
+  nextDueDate   DateTime?
+  result        String // PASS / FAIL
+  certificateId Int?
+  notes         String?
+  createdById   Int?
+  createdAt     DateTime @default(now())
+
+  instrument Instrument @relation(fields: [instrumentId], references: [id], onDelete: Cascade)
+  certificate Certificate? @relation(fields: [certificateId], references: [id])
+  @@index([instrumentId])
+}
+
+// ─────────────────────────── SERVICE JOBS ───────────────────────────
+
+enum JobType {
+  SCHEDULED_CALIBRATION
+  CUSTOMER_REQUEST
+  BREAKDOWN
+  RECALIBRATION
+  VERIFICATION
+  INSPECTION
+  AMC_VISIT
+  EMERGENCY_SERVICE
+}
+
+enum JobStatus {
+  NEW
+  PENDING_REVIEW
+  READY_FOR_SCHEDULING
+  SCHEDULED
+  ENGINEER_ASSIGNED
+  TOOLS_ASSIGNED
+  DISPATCHED
+  TRAVELING
+  ARRIVED
+  IN_PROGRESS
+  CALIBRATION_COMPLETED
+  REPORT_GENERATION
+  CUSTOMER_APPROVAL
+  COMPLETED
+  INVOICED
+  CANCELLED
+  RESCHEDULED
+  ON_HOLD
+  FAILED
+  PARTIALLY_COMPLETED
+}
+
+model ServiceJob {
+  id              Int      @id @default(autoincrement())
+  jobNumber       String   @unique // JOB-2026-0001
+  customerId      Int
+  siteId          Int
+  jobType         JobType
+  priority        String   @default("NORMAL") // LOW / NORMAL / HIGH / CRITICAL
+  slaHours        Int?
+  requestedDate   DateTime?
+  scheduledDate   DateTime?
+  startTime       DateTime?
+  endTime         DateTime?
+  requiredSkills  String   @default("[]") // JSON array of skill names
+  requiredToolTypes String @default("[]") // JSON array of tool types
+  status          JobStatus @default(NEW)
+  engineerId      Int?
+  notes           String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  customer Customer @relation(fields: [customerId], references: [id])
+  site     Site     @relation(fields: [siteId], references: [id])
+  engineer Engineer? @relation(fields: [engineerId], references: [id])
+
+  items           JobItem[]
+  statusHistory   JobStatusHistory[]
+  toolAssignments ToolAssignment[]
+  readings        CalibrationReading[]
+  results         CalibrationResult[]
+  certificates    Certificate[]
+
+  @@index([status])
+  @@index([scheduledDate])
+  @@index([customerId])
+  @@index([engineerId])
+}
+
+model JobItem {
+  id           Int  @id @default(autoincrement())
+  jobId        Int
+  instrumentId Int
+
+  job        ServiceJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  instrument Instrument @relation(fields: [instrumentId], references: [id])
+  @@unique([jobId, instrumentId])
+}
+
+model JobStatusHistory {
+  id        Int      @id @default(autoincrement())
+  jobId     Int
+  from      String?
+  to        String
+  changedBy Int?
+  note      String?
+  createdAt DateTime @default(now())
+
+  job     ServiceJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  user    User?      @relation(fields: [changedBy], references: [id])
+  @@index([jobId])
+}
+
+// ─────────────────────────── ENGINEERS ───────────────────────────
+
+enum EngineerStatus {
+  AVAILABLE
+  BUSY
+  ON_LEAVE
+  OFFLINE
+  TRAVELING
+  UNAVAILABLE
+}
+
+model Engineer {
+  id             Int            @id @default(autoincrement())
+  employeeId     String         @unique // ENG-001
+  userId         Int?           @unique
+  name           String
+  phone          String?
+  email          String?
+  branch         String?
+  joiningDate    DateTime?
+  status         EngineerStatus @default(AVAILABLE)
+  latitude       Float?
+  longitude      Float?
+  homeBase       String?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  user User? @relation(fields: [userId], references: [id])
+
+  skills         EngineerSkill[]
+  certifications EngineerCertification[]
+  availabilities EngineerAvailability[]
+  locations      EngineerLocation[]
+  jobs           ServiceJob[]
+  readings       CalibrationReading[]
+  certificates   Certificate[]
+  @@index([status])
+}
+
+model SkillCategory {
+  id    Int     @id @default(autoincrement())
+  name  String  @unique // Temperature Calibration
+  order Int     @default(0)
+  skills Skill[]
+}
+
+model Skill {
+  id         Int    @id @default(autoincrement())
+  name       String @unique // RTD, Pressure Gauge...
+  categoryId Int
+  category   SkillCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  engineerSkills EngineerSkill[]
+}
+
+enum SkillLevel {
+  BEGINNER
+  INTERMEDIATE
+  EXPERT
+}
+
+model EngineerSkill {
+  id           Int        @id @default(autoincrement())
+  engineerId   Int
+  skillId      Int
+  level        SkillLevel @default(INTERMEDIATE)
+  certified    Boolean    @default(false)
+  expiryDate   DateTime?
+
+  engineer Engineer @relation(fields: [engineerId], references: [id], onDelete: Cascade)
+  skill    Skill    @relation(fields: [skillId], references: [id])
+  @@unique([engineerId, skillId])
+}
+
+model EngineerCertification {
+  id         Int      @id @default(autoincrement())
+  engineerId Int
+  name       String
+  issuedAt   DateTime @default(now())
+  expiryDate DateTime?
+
+  engineer Engineer @relation(fields: [engineerId], references: [id], onDelete: Cascade)
+  @@index([engineerId])
+}
+
+model EngineerAvailability {
+  id         Int      @id @default(autoincrement())
+  engineerId Int
+  date       DateTime // date of the slot
+  from       String   // "09:00"
+  to         String   // "18:00"
+  status     String   // AVAILABLE / ON_LEAVE / OFFLINE
+
+  engineer Engineer @relation(fields: [engineerId], references: [id], onDelete: Cascade)
+  @@index([engineerId, date])
+}
+
+model EngineerLocation {
+  id         Int      @id @default(autoincrement())
+  engineerId Int
+  latitude   Float
+  longitude  Float
+  recordedAt DateTime @default(now())
+
+  engineer Engineer @relation(fields: [engineerId], references: [id], onDelete: Cascade)
+  @@index([engineerId])
+}
+
+// ─────────────────────────── TOOLS ───────────────────────────
+
+enum ToolStatus {
+  AVAILABLE
+  ASSIGNED
+  IN_USE
+  IN_TRANSIT
+  UNDER_CALIBRATION
+  UNDER_REPAIR
+  EXPIRED
+  LOST
+  RETIRED
+}
+
+model ToolType {
+  id       Int    @id @default(autoincrement())
+  name     String @unique // Temperature Calibrator, Pressure Calibrator...
+  tools    Tool[]
+}
+
+model Tool {
+  id                 Int        @id @default(autoincrement())
+  toolId             String     @unique // TOOL-001
+  assetNumber        String?    @unique
+  toolTypeId         Int
+  manufacturer       String?
+  model              String?
+  serialNumber       String?
+  rangeMin           Float?
+  rangeMax           Float?
+  unit               String?
+  accuracy           String?
+  location           String?
+  status             ToolStatus @default(AVAILABLE)
+  calibrationDate    DateTime?
+  calibrationDueDate DateTime?
+  lastMaintenanceDate DateTime?
+  maintenanceStatus  String?    // OK / DUE / OVERDUE
+  notes              String?
+  createdAt          DateTime   @default(now())
+  updatedAt          DateTime   @updatedAt
+
+  toolType ToolType @relation(fields: [toolTypeId], references: [id])
+
+  assignments       ToolAssignment[]
+  calibrationHistory ToolCalibrationHistory[]
+  maintenance       ToolMaintenance[]
+  @@index([status])
+  @@index([calibrationDueDate])
+}
+
+model ToolAssignment {
+  id          Int      @id @default(autoincrement())
+  toolId      Int
+  jobId       Int
+  assignedAt  DateTime @default(now())
+  returnedAt  DateTime?
+  status      String   @default("ACTIVE") // ACTIVE / RETURNED
+
+  tool Tool       @relation(fields: [toolId], references: [id])
+  job  ServiceJob @relation(fields: [jobId], references: [id])
+  @@index([toolId])
+  @@index([jobId])
+}
+
+model ToolCalibrationHistory {
+  id           Int      @id @default(autoincrement())
+  toolId       Int
+  calibratedAt DateTime
+  dueDate      DateTime?
+  certificate  String?
+  createdAt    DateTime @default(now())
+
+  tool Tool @relation(fields: [toolId], references: [id], onDelete: Cascade)
+  @@index([toolId])
+}
+
+model ToolMaintenance {
+  id         Int      @id @default(autoincrement())
+  toolId     Int
+  date       DateTime @default(now())
+  type       String   // PREVENTIVE / REPAIR / CALIBRATION
+  description String?
+  cost       Float?
+  performedBy String?
+
+  tool Tool @relation(fields: [toolId], references: [id], onDelete: Cascade)
+  @@index([toolId])
+}
+
+// ─────────────────────────── CALIBRATION ───────────────────────────
+
+model CalibrationProcedure {
+  id             Int     @id @default(autoincrement())
+  instrumentType String
+  name           String
+  testPoints     String  @default("[]") // JSON array of numbers, e.g. [0,50,100]
+  tolerance      String? // e.g. "±0.5°C"
+  steps          String?
+  @@unique([instrumentType, name])
+}
+
+model CalibrationReading {
+  id             Int      @id @default(autoincrement())
+  jobId          Int
+  instrumentId   Int
+  engineerId     Int?
+  testPoint      Float
+  referenceValue Float
+  dutValue       Float
+  error          Float
+  correction     Float
+  tolerance      Float
+  result         String   // PASS / FAIL
+  uncertainty    Float?
+  notes          String?
+  recordedAt     DateTime @default(now())
+
+  job        ServiceJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  instrument Instrument @relation(fields: [instrumentId], references: [id])
+  engineer   Engineer?  @relation(fields: [engineerId], references: [id])
+  @@index([jobId])
+  @@index([instrumentId])
+}
+
+model CalibrationResult {
+  id            Int     @id @default(autoincrement())
+  jobId         Int
+  instrumentId  Int
+  overallResult String  // PASS / FAIL
+  maxError      Float?
+  uncertainty   Float?
+  notes         String?
+  createdAt     DateTime @default(now())
+
+  job        ServiceJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  instrument Instrument @relation(fields: [instrumentId], references: [id])
+  @@unique([jobId, instrumentId])
+}
+
+// ─────────────────────────── CERTIFICATES ───────────────────────────
+
+model Certificate {
+  id                Int      @id @default(autoincrement())
+  certificateNumber String   @unique // CC-2026-0001
+  jobId             Int
+  customerId        Int
+  siteId            Int
+  instrumentId      Int
+  result            String   // PASS / FAIL
+  calibratedAt      DateTime @default(now())
+  nextDueDate       DateTime?
+  environmentalConditions String?
+  engineerId        Int?
+  reviewerId        Int?
+  status            String   @default("DRAFT") // DRAFT / APPROVED / ISSUED
+  pdfPath           String?
+  issuedAt          DateTime?
+  createdAt         DateTime @default(now())
+
+  job        ServiceJob  @relation(fields: [jobId], references: [id])
+  customer   Customer    @relation(fields: [customerId], references: [id])
+  site       Site        @relation(fields: [siteId], references: [id])
+  instrument Instrument  @relation(fields: [instrumentId], references: [id])
+  engineer   Engineer?   @relation(fields: [engineerId], references: [id])
+
+  calibrationHistory InstrumentCalibrationHistory[]
+  @@index([jobId])
+  @@index([instrumentId])
+}
+
+// ─────────────────────────── NOTIFICATIONS & AUDIT ───────────────────────────
+
+model Notification {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  type      String   // JOB_ASSIGNED, TOOL_EXPIRING, SCHEDULING_FAILED...
+  title     String
+  message   String
+  read      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([userId, read])
+}
+
+model AuditLog {
+  id        Int      @id @default(autoincrement())
+  userId    Int?
+  role      String?
+  entity    String   // ServiceJob, Tool, Certificate...
+  entityId  String?
+  action    String   // CREATE, UPDATE, STATUS_CHANGE, ASSIGN, OVERRIDE...
+  before    String?
+  after     String?
+  note      String?
+  createdAt DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id])
+  @@index([entity, entityId])
+  @@index([createdAt])
+}
+
+model Attachment {
+  id         Int      @id @default(autoincrement())
+  entityType String   // JOB / INSTRUMENT / SITE
+  entityId   Int
+  filename   String
+  path       String
+  uploadedBy Int?
+  createdAt  DateTime @default(now())
+  @@index([entityType, entityId])
+}
