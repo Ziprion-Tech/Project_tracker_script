@@ -203,6 +203,7 @@ model ServiceJob {
   requiredToolTypes String @default("[]") // JSON array of tool types
   status          JobStatus @default(NEW)
   engineerId      Int?
+  raisedById      Int? // who raised the job (engineers can raise jobs for sites)
   notes           String?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt

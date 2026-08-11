@@ -7,7 +7,7 @@ import { useAuth } from '../lib/auth';
 interface Kpis {
   todayJobs: number; pendingJobs: number; overdueJobs: number; unassignedJobs: number;
   atRiskJobs: number; availableEngineers: number; busyEngineers: number; totalEngineers: number;
-  availableTools: number; totalTools: number; toolsExpiringSoon: number; certificatesPending: number;
+  availableTools: number; totalTools: number; calibratedTools: number; toolsExpiringSoon: number; certificatesPending: number;
   highSeverityExceptions: number; dueSummary: Record<string, number>;
 }
 
@@ -86,7 +86,9 @@ export default function Dashboard() {
         <StatCard label="At risk" value={k.atRiskJobs} sub="this week, unassigned" icon="🚨" tone="red" />
         <StatCard label="Engineers" value={`${k.availableEngineers}/${k.totalEngineers}`} sub="currently available" icon="👷" tone="green" />
         <StatCard label="Busy engineers" value={k.busyEngineers} sub="working now" icon="💼" />
-        <StatCard label="Tools" value={`${k.availableTools}/${k.totalTools}`} sub="available now" icon="🧰" tone="green" />
+        <StatCard label="Tools added" value={k.totalTools} sub="total in inventory" icon="🧰" />
+        <StatCard label="Tools calibrated" value={`${k.calibratedTools}/${k.totalTools}`} sub="valid calibration" icon="✅" tone="green" />
+        <StatCard label="Tools available" value={k.availableTools} sub="free right now" icon="🔓" tone="green" />
         <StatCard label="Tools expiring" value={k.toolsExpiringSoon} sub="within 14 days" icon="⏳" tone="amber" />
         <StatCard label="Certificates" value={k.certificatesPending} sub="pending approval" icon="📄" tone="amber" />
       </div>

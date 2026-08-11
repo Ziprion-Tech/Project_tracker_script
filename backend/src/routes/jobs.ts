@@ -58,8 +58,10 @@ router.get(
       if (from) where.scheduledDate.gte = from;
       if (to) where.scheduledDate.lte = to;
     }
-    // Engineers see only their own jobs
-    if (req.user!.role === Role.SERVICE_ENGINEER) where.engineerId = req.user!.engineerId ?? -1;
+    // Engineers see jobs assigned to them OR jobs they raised (invisible-work gap fix)
+    if (req.user!.role === Role.SERVICE_ENGINEER) {
+      where.OR = [{ engineerId: req.user!.engineerId ?? -1 }, { raisedById: req.user!.id }];
+    }
 
     const [total, jobs] = await Promise.all([
       prisma.serviceJob.count({ where }),
@@ -96,31 +98,50 @@ router.get(
   }),
 );
 
+// Engineers may raise jobs for a specific site (extra/ad-hoc work); managers schedule them.
 router.post(
   '/',
-  requireRole(Role.ADMIN, Role.SERVICE_MANAGER),
+  requireRole(Role.ADMIN, Role.SERVICE_MANAGER, Role.SERVICE_ENGINEER),
   asyncHandler(async (req, res) => {
     const parsed = jobSchema.safeParse(req.body);
     if (!parsed.success) throw badRequest('Invalid job data: ' + parsed.error.issues.map((i) => i.message).join('; '));
     const { instrumentIds, ...data } = parsed.data;
+
+    // Validate that the site actually belongs to the given customer
+    const site = await prisma.site.findUnique({ where: { id: data.siteId }, select: { customerId: true, name: true } });
+    if (!site) throw notFound('Site not found.');
+    if (site.customerId !== data.customerId) {
+      throw badRequest(`Site ${site.name} does not belong to the selected customer.`);
+    }
+
+    const isEngineer = req.user!.role === Role.SERVICE_ENGINEER;
+    // Engineers may only raise NORMAL-priority jobs; manager-level fields are ignored
+    const createData: Record<string, unknown> = {
+      ...data,
+      priority: isEngineer ? 'NORMAL' : data.priority,
+      requiredSkills: JSON.stringify(isEngineer ? [] : data.requiredSkills),
+      requiredToolTypes: JSON.stringify(isEngineer ? [] : data.requiredToolTypes),
+      slaHours: isEngineer ? undefined : data.slaHours,
+      status: JobStatus.NEW,
+      jobNumber: '',
+      raisedById: isEngineer ? req.user!.id : undefined,
+    };
+
     const count = await prisma.serviceJob.count();
     const year = new Date().getFullYear();
+    createData.jobNumber = `JOB-${year}-${String(count + 1).padStart(4, '0')}`;
     const job = await prisma.serviceJob.create({
       data: {
-        ...data,
-        jobNumber: `JOB-${year}-${String(count + 1).padStart(4, '0')}`,
-        requiredSkills: JSON.stringify(data.requiredSkills),
-        requiredToolTypes: JSON.stringify(data.requiredToolTypes),
-        status: JobStatus.NEW,
+        ...(createData as any),
         items: instrumentIds.length ? { create: instrumentIds.map((instrumentId) => ({ instrumentId })) } : undefined,
       },
       include: jobInclude,
     });
     await prisma.jobStatusHistory.create({
-      data: { jobId: job.id, to: JobStatus.NEW, changedBy: req.user!.id, note: 'Job created' },
+      data: { jobId: job.id, to: JobStatus.NEW, changedBy: req.user!.id, note: isEngineer ? 'Job raised by field engineer' : 'Job created' },
     });
     await logAudit({ user: req.user, entity: 'ServiceJob', entityId: job.jobNumber, action: 'CREATE', after: data });
-    notifyManagers('JOB_CREATED', 'New job created', `Job ${job.jobNumber} (${job.jobType}) created for ${job.site.name}.`).catch(() => {});
+    notifyManagers('JOB_CREATED', 'New job created', `Job ${job.jobNumber} (${job.jobType}) created for ${site.name} by ${req.user!.name}.`).catch(() => {});
     res.status(201).json({ data: job });
   }),
 );

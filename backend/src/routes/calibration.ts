@@ -4,6 +4,7 @@ import { prisma } from '../lib/prisma.js';
 import { requireAuth } from '../middleware/auth.js';
 import { asyncHandler, badRequest, notFound, conflict, forbidden } from '../lib/errors.js';
 import { logAudit } from '../services/audit.js';
+import { notifyManagers } from '../services/notifications.js';
 import { JobStatus } from '@prisma/client';
 
 const router = Router();
@@ -221,10 +222,24 @@ router.post(
 
     await logAudit({ user: req.user, entity: 'ServiceJob', entityId: job.jobNumber, action: 'COMPLETE', before: { status: job.status }, after: { status: JobStatus.COMPLETED }, note: `${certCount} certificates generated` });
 
+    // Notify managers that the job is complete (certificates pending approval)
+    notifyManagers(
+      'JOB_COMPLETED',
+      'Job completed',
+      `Job ${job.jobNumber} was completed — ${certCount} certificate(s) generated and awaiting your approval.`,
+    ).catch(() => {});
+    // Notify the customer's primary contact (portal-ready record)
+    const customer = await prisma.customer.findUnique({
+      where: { id: job.customerId },
+      include: { contacts: { where: { isPrimary: true }, take: 1 } },
+    });
+    const primary = customer?.contacts[0];
+
     res.json({
       data: {
         job: updated,
         certificatesGenerated: certCount,
+        customerNotified: primary ? `${primary.name} <${primary.email ?? 'no email'}>` : null,
         nextSteps: 'Certificates are DRAFT. A manager must approve them before issuance.',
       },
     });

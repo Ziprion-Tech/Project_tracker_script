@@ -32,7 +32,7 @@ router.get(
       prisma.serviceJob.count({ where: { scheduledDate: { gte: todayStart, lte: weekEnd }, status: { in: ACTIVE }, engineerId: null } }),
       prisma.engineer.findMany({ select: { id: true, name: true, status: true } }),
       prisma.engineer.count({ where: { status: 'BUSY' } }),
-      prisma.tool.findMany({ select: { id: true, status: true, calibrationDueDate: true } }),
+      prisma.tool.findMany({ select: { id: true, status: true, calibrationDate: true, calibrationDueDate: true } }),
       prisma.tool.count({ where: { calibrationDueDate: { gte: todayStart, lte: endOfDay(addDays(now, 14)) } } }),
       prisma.certificate.count({ where: { status: 'DRAFT' } }),
       prisma.serviceJob.findMany({
@@ -45,6 +45,8 @@ router.get(
 
     const availableEngineers = engineers.filter((e) => e.status === 'AVAILABLE').length;
     const availableTools = tools.filter((t) => t.status === 'AVAILABLE' && (!t.calibrationDueDate || t.calibrationDueDate > now)).length;
+    // Calibrated = tool has a calibration on record AND it is still valid (not expired)
+    const calibratedTools = tools.filter((t) => t.status !== 'RETIRED' && t.calibrationDate && (!t.calibrationDueDate || t.calibrationDueDate > now)).length;
     const expiringTools = tools.filter((t) => {
       const d = daysUntil(t.calibrationDueDate);
       return d !== null && d <= 14;
@@ -65,7 +67,8 @@ router.get(
       busyEngineers: engineersActive,
       totalEngineers: engineers.length,
       availableTools,
-      totalTools: tools.length,
+      totalTools: tools.length, // tools added to inventory
+      calibratedTools, // tools currently calibrated & valid
       toolsExpiringSoon: expiringTools,
       certificatesPending: certsDraft,
       highSeverityExceptions: exceptions,

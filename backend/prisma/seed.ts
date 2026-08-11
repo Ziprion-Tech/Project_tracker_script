@@ -331,6 +331,7 @@ async function main() {
         requiredToolTypes: JSON.stringify(requiredToolTypes),
         status,
         engineerId,
+        raisedById: admin.id,
         notes: `Seeded ${jobType.toLowerCase().replaceAll('_', ' ')} job`,
         items: { create: instrumentIds.map((instrumentId) => ({ instrumentId })) },
       },
