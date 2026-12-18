@@ -79,3 +79,10 @@ calibration-platform/
 - **Audit Log** — every status change and override recorded
 
 See `docs/` for full architecture, ER diagram, and the scheduling algorithm design.
+
+---
+
+## Credits
+
+**Developed by [Ziprion](https://ziprion.com)** — Kolkata, India  
+📩 support@ziprion.com · 🌐 [ziprion.com](https://ziprion.com)
